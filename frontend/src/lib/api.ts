@@ -1,4 +1,4 @@
-import FingerprintJS from "@fingerprintjs/fingerprintjs"
+
 
 export interface MeetingAnalytics {
   participant_joins: number
@@ -59,7 +59,7 @@ export class APIError extends Error {
 }
 
 const participantIDStorageKey = "roobro:participant-id"
-let fingerprintAgent: ReturnType<typeof FingerprintJS.load> | null = null
+
 
 async function getParticipantID() {
   let fallbackID: string = crypto.randomUUID()
