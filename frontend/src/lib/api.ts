@@ -1,52 +1,127 @@
-// @vitest-environment jsdom
+export interface MeetingAnalytics {
+  participant_joins: number
+  unique_participants: number
+  current_participants: number
+  peak_participants: number
+  camera_activations: number
+  screen_share_activations: number
+  microphone_activations: number
+  participants_removed: number
+  participants_banned: number
+}
 
-import { beforeEach, describe, expect, it, vi } from "vitest"
+export interface StoredChatMessage {
+  id: number
+  identity: string
+  name: string
+  text: string
+  sentAt: number
+}
 
-import { joinMeeting, removeMeetingParticipant } from "@/lib/api"
+export interface ChatState {
+  history_enabled: boolean
+  messages: StoredChatMessage[]
+}
 
-describe("meeting participant identity and moderation API", () => {
-  const fetchMock = vi.fn(async (_input: string, _init?: RequestInit): Promise<Pick<Response, "ok" | "status" | "json">> => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ success: true, data: { removed: true, banned: false } }),
-  }))
+export interface Meeting {
+  chat_history_enabled?: boolean
+  id: string
+  code: string
+  title: string
+  status: "created" | "active" | "ended"
+  created_at: string
+  started_at?: string
+  ended_at?: string
+  analytics?: MeetingAnalytics
+}
 
-  beforeEach(() => {
-    vi.clearAllMocks()
-    localStorage.clear()
-    vi.stubGlobal("fetch", fetchMock)
+export interface JoinResult {
+  chat_token?: string
+  chat?: ChatState
+  meeting: Meeting
+  token: string
+  server_url: string
+  role: "host" | "participant"
+  identity: string
+  demo: boolean
+}
+
+interface Envelope<T> {
+  success: boolean
+  data?: T
+  error?: { code: string; message: string }
+}
+
+export class APIError extends Error {
+  constructor(message: string, public readonly status: number, public readonly code?: string) { super(message) }
+}
+
+const participantIDStorageKey = "roobro:participant-id"
+async function getParticipantID() {
+  let id = crypto.randomUUID()
+  try {
+    const stored = localStorage.getItem(participantIDStorageKey)
+    if (stored) id = stored
+    else localStorage.setItem(participantIDStorageKey, id)
+  } catch {
+    // If storage is unavailable, use the in-memory UUID for this session.
+  }
+  return id
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/v1${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers }
   })
+  const payload = (await response.json()) as Envelope<T>
+  if (!response.ok || !payload.success || !payload.data) throw new APIError(payload.error?.message ?? "Request failed", response.status, payload.error?.code)
+  return payload.data
+}
 
-  it("uses a random stored UUID as the anonymous participant ID, stable across joins", async () => {
-    await joinMeeting("abc-123", "Ali")
-    await joinMeeting("abc-123", "Ali")
+export async function createMeeting(title: string) {
+  return request<{ meeting: Meeting; host_token: string }>("/meetings", { method: "POST", body: JSON.stringify({ title }) })
+}
 
-    const ids = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).participant_id as string)
-    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/)
-    expect(ids[1]).toBe(ids[0])
-    expect(localStorage.getItem("roobro:participant-id")).toBe(ids[0])
+export async function getMeeting(code: string) {
+  return request<Meeting>(`/meetings/${encodeURIComponent(code)}`)
+}
+
+export async function joinMeeting(code: string, name: string, hostToken?: string) {
+  const participantID = await getParticipantID()
+  return request<JoinResult>(`/meetings/${encodeURIComponent(code)}/join`, {
+    method: "POST",
+    headers: hostToken ? { "X-Host-Token": hostToken } : undefined,
+    body: JSON.stringify({ name, participant_id: participantID })
   })
+}
 
-  it("sends host-authorized kick and ban requests", async () => {
-    await removeMeetingParticipant("abc-123", "guest-123", true, "host-secret")
-
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/meetings/abc-123/participants/guest-123/remove", expect.objectContaining({
-      method: "POST",
-      headers: expect.objectContaining({ "X-Host-Token": "host-secret" }),
-      body: JSON.stringify({ ban: true }),
-    }))
+export async function removeMeetingParticipant(code: string, identity: string, ban: boolean, hostToken: string) {
+  return request<{ removed: boolean; banned: boolean }>(`/meetings/${encodeURIComponent(code)}/participants/${encodeURIComponent(identity)}/remove`, {
+    method: "POST",
+    headers: { "X-Host-Token": hostToken },
+    body: JSON.stringify({ ban }),
   })
+}
 
-  it("preserves the API error code for localized meeting messages", async () => {
-    fetchMock.mockImplementationOnce(async () => ({
-      ok: false,
-      status: 410,
-      json: async () => ({ success: false, error: { code: "meeting_ended", message: "This meeting has ended." } }),
-    }))
+export async function endMeeting(code: string, hostToken: string) {
+  return request<Meeting>(`/meetings/${encodeURIComponent(code)}/end`, { method: "POST", headers: { "X-Host-Token": hostToken } })
+}
 
-    await expect(joinMeeting("abc-123", "Ali")).rejects.toMatchObject({
-      code: "meeting_ended",
-      status: 410,
-    })
+export function meetingStorageKey(code: string) { return `roobro:host:${code}` }
+
+export function getMeetingChat(code: string, chatToken: string) {
+  return request<ChatState>(`/meetings/${encodeURIComponent(code)}/chat`, { headers: { "X-Chat-Token": chatToken } })
+}
+
+export function sendMeetingChat(code: string, chatToken: string, text: string) {
+  return request<StoredChatMessage>(`/meetings/${encodeURIComponent(code)}/chat`, {
+    method: "POST", headers: { "X-Chat-Token": chatToken }, body: JSON.stringify({ text }),
   })
-})
+}
+
+export function setMeetingChatHistory(code: string, enabled: boolean, hostToken: string) {
+  return request<Meeting>(`/meetings/${encodeURIComponent(code)}/settings`, {
+    method: "PATCH", headers: { "X-Host-Token": hostToken }, body: JSON.stringify({ chat_history_enabled: enabled }),
+  })
+}
