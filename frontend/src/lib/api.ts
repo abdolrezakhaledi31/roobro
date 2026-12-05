@@ -61,24 +61,7 @@ export class APIError extends Error {
 const participantIDStorageKey = "roobro:participant-id"
 
 
-async function getParticipantID() {
-  let fallbackID: string = crypto.randomUUID()
-  try {
-    const stored = localStorage.getItem(participantIDStorageKey)
-    fallbackID = stored || fallbackID
-    if (!stored) localStorage.setItem(participantIDStorageKey, fallbackID)
-  } catch {
-    // Continue with the in-memory UUID when storage is unavailable.
-  }
-
-  try {
-    fingerprintAgent ??= FingerprintJS.load({ monitoring: false })
-    const agent = await fingerprintAgent
-    return (await agent.get()).visitorId
-  } catch {
-    return fallbackID
-  }
-}
+ckID: string = crypto.randomUUID()
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1${path}`, {
